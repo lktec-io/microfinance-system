@@ -50,6 +50,10 @@ export default function LoanDetail() {
   const [editErr,    setEditErr]   = useState('');
   const [refundSaving, setRefundSaving] = useState(false);
   const [memberReload, setMemberReload] = useState(0);
+  const [repEdit,   setRepEdit]   = useState(null);   // { id, amount, payment_date, notes }
+  const [repDel,    setRepDel]    = useState(null);   // repayment row
+  const [repSaving, setRepSaving] = useState(false);
+  const [repErr,    setRepErr]    = useState('');
 
   async function fetchLoan() {
     if (!id || id === 'undefined') {
@@ -94,6 +98,41 @@ export default function LoanDetail() {
     });
     setEditErr('');
     setEditModal(true);
+  }
+
+  /* Super admin: correct or remove a posted repayment (works on Full Settled loans too). */
+  function openRepEdit(r) {
+    setRepEdit({ id: r.id, amount: String(r.amount), payment_date: isoDate(r.payment_date), notes: r.notes || '' });
+    setRepErr('');
+  }
+
+  async function handleRepSave(e) {
+    e.preventDefault();
+    setRepSaving(true); setRepErr('');
+    try {
+      const { id: rid, ...body } = repEdit;
+      await api.put(`/repayments/${rid}`, body);
+      setRepEdit(null);
+      setMemberReload(n => n + 1);
+      showToast('Repayment updated', 'success');
+      fetchLoan();
+    } catch (err) {
+      setRepErr(err.response?.data?.message || 'Failed to update repayment');
+    } finally { setRepSaving(false); }
+  }
+
+  async function handleRepDelete() {
+    setRepSaving(true);
+    try {
+      await api.delete(`/repayments/${repDel.id}`);
+      setRepDel(null);
+      setMemberReload(n => n + 1);
+      showToast('Repayment deleted', 'success');
+      fetchLoan();
+    } catch (err) {
+      showToast(err.response?.data?.message || 'Failed to delete repayment', 'error');
+      setRepDel(null);
+    } finally { setRepSaving(false); }
   }
 
   async function handleEdit(e) {
@@ -158,9 +197,11 @@ export default function LoanDetail() {
           <button className="btn btn--ghost" onClick={() => printReceipt(loan)}>
             <FiPrinter size={15} /> Print Receipt
           </button>
-          <button className="btn btn--ghost" onClick={openEdit}>
-            <FiEdit2 size={15} /> Edit
-          </button>
+          {(loan.status !== 'paid' || isAdmin) && (
+            <button className="btn btn--ghost" onClick={openEdit}>
+              <FiEdit2 size={15} /> Edit
+            </button>
+          )}
           {loan.status !== 'paid' && loan.repayments?.length === 0 && (
             <button className="btn btn--ghost btn--danger-ghost" onClick={() => setDelModal(true)}>
               <FiTrash2 size={16} /> Delete
@@ -370,6 +411,16 @@ export default function LoanDetail() {
                           </div>
                         )}
                         {r.notes && <div className="repayment-item-note">{r.notes}</div>}
+                        {isAdmin && (
+                          <div style={{ display: 'flex', gap: '.4rem', marginTop: '.4rem' }}>
+                            <button type="button" className="btn btn--ghost btn--sm" onClick={() => openRepEdit(r)}>
+                              <FiEdit2 size={13} /> Edit
+                            </button>
+                            <button type="button" className="btn btn--ghost btn--danger-ghost btn--sm" onClick={() => setRepDel(r)}>
+                              <FiTrash2 size={13} /> Delete
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -430,6 +481,59 @@ export default function LoanDetail() {
           onRecorded={data => { showToast(`Payment ${data.receipt_number} recorded`, 'success'); fetchLoan(); setMemberReload(n => n + 1); }}
           onViewLoan={() => setPayModal(false)}
         />
+      )}
+
+      {/* ── Super admin: edit / delete a repayment ── */}
+      {repEdit && (
+        <div className="modal-overlay">
+          <div className="modal modal--sm">
+            <div className="modal-header">
+              <h2>Edit Repayment</h2>
+              <button className="modal-close" onClick={() => setRepEdit(null)}><FiX size={18} /></button>
+            </div>
+            {repErr && <div className="alert alert--error">{repErr}</div>}
+            <form onSubmit={handleRepSave} className="modal-form">
+              <div className="form-row">
+                <div className="form-group">
+                  <label>Amount credited (TZS) *</label>
+                  <input type="number" required min="1" step="0.01" value={repEdit.amount}
+                    onChange={e => setRepEdit(f => ({ ...f, amount: e.target.value }))} />
+                </div>
+                <div className="form-group">
+                  <label>Payment date *</label>
+                  <input type="date" required value={repEdit.payment_date}
+                    onChange={e => setRepEdit(f => ({ ...f, payment_date: e.target.value }))} />
+                </div>
+              </div>
+              <div className="form-group">
+                <label>Notes</label>
+                <textarea rows={2} value={repEdit.notes}
+                  onChange={e => setRepEdit(f => ({ ...f, notes: e.target.value }))} />
+              </div>
+              <div className="modal-actions">
+                <button type="button" className="btn btn--ghost" onClick={() => setRepEdit(null)}>Cancel</button>
+                <button type="submit" className="btn btn--primary" disabled={repSaving}>
+                  {repSaving ? 'Saving…' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {repDel && (
+        <div className="modal-overlay">
+          <div className="modal modal--sm">
+            <h2>Delete repayment?</h2>
+            <p style={{ margin: '1rem 0', color: 'var(--gray-600)' }}>
+              TZS {fmt(repDel.amount)} ({repDel.receipt_number}) will be removed and the loan balance and status recalculated.
+            </p>
+            <div className="modal-actions">
+              <button className="btn btn--ghost" onClick={() => setRepDel(null)}>Cancel</button>
+              <button className="btn btn--danger" onClick={handleRepDelete} disabled={repSaving}>Delete Repayment</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ── Delete Confirm ── */}

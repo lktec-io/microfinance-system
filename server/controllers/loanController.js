@@ -194,8 +194,9 @@ const update = asyncHandler(async (req, res) => {
   if (invalid) return fail(res, invalid);
   const existing = await svc.findById(req.params.id);
   if (!existing) return fail(res, 'Loan not found', 404);
-  if (req.body.guarantor !== undefined && existing.status === 'paid') {
-    return fail(res, 'Guarantor details cannot be changed on a fully repaid loan');
+  // Full Settled loans are locked for staff; only the admin (super admin) may correct them.
+  if (existing.status === 'paid' && req.user?.role !== 'admin') {
+    return fail(res, 'Access denied: Only Super Admin can modify a Full Settled loan or its repayments', 403);
   }
   res.json(await svc.update(req.params.id, req.body));
 });

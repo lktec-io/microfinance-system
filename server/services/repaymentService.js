@@ -157,4 +157,101 @@ async function create({
   }
 }
 
-module.exports = { PAYMENT_MODES, MOBILE_PROVIDERS, findAll, findByLoan, findById, create };
+/**
+ * Re-derive a loan from its repayment ledger (inside a transaction):
+ * amount_paid, balance, status, and the group refund incentives.
+ * Refunds already paid out are never touched.
+ */
+async function recalcLoan(conn, loanId) {
+  const [[loan]] = await conn.query('SELECT * FROM loans WHERE id = ? FOR UPDATE', [loanId]);
+  const [[sum]]  = await conn.query(
+    'SELECT COALESCE(SUM(amount),0) AS paid, MAX(payment_date) AS last_date FROM repayments WHERE loan_id = ?', [loanId]);
+  const paid    = parseFloat(parseFloat(sum.paid).toFixed(2));
+  const balance = Math.max(parseFloat((parseFloat(loan.total_payable) - paid).toFixed(2)), 0);
+  const status  = balance <= 0 ? 'paid' : (loan.status === 'paid' ? 'active' : loan.status);
+  await conn.query('UPDATE loans SET amount_paid=?, balance=?, status=? WHERE id=?', [paid, balance, status, loanId]);
+
+  const due  = isoDate(loan.due_date);
+  const last = isoDate(sum.last_date);
+  let refundStatus = loan.refund_status ?? null;
+  if (loan.loan_type === 'group' && ['pending', 'eligible', 'forfeited'].includes(refundStatus)) {
+    refundStatus = status === 'paid' ? (due && last && last > due ? 'forfeited' : 'eligible') : 'pending';
+    await conn.query('UPDATE loans SET refund_status = ? WHERE id = ?', [refundStatus, loanId]);
+  }
+
+  // Per-member incentives follow each member's own target
+  const [members] = await conn.query(
+    'SELECT group_member_id, agreed_share, refund_status FROM group_loan_members WHERE loan_id = ?', [loanId]);
+  for (const m of members) {
+    if (!['pending', 'eligible', 'forfeited'].includes(m.refund_status)) continue;
+    const [[t]] = await conn.query(
+      'SELECT COALESCE(SUM(amount),0) AS paid, MAX(payment_date) AS last_date FROM repayments WHERE loan_id = ? AND group_member_id = ?',
+      [loanId, m.group_member_id]);
+    const share = parseFloat(m.agreed_share), mLast = isoDate(t.last_date);
+    let next = 'pending';
+    if (share > 0 && parseFloat(t.paid) >= share) next = due && mLast > due ? 'forfeited' : 'eligible';
+    else if (due && mLast && mLast > due) next = 'forfeited';
+    if (next !== m.refund_status) {
+      await conn.query('UPDATE group_loan_members SET refund_status = ? WHERE loan_id = ? AND group_member_id = ?',
+        [next, loanId, m.group_member_id]);
+    }
+  }
+  return { loan_status: status, new_balance: balance, amount_paid: paid, refund_status: refundStatus };
+}
+
+/** Admin correction of a posted repayment (amount credited, date, notes). */
+async function update(id, { amount, payment_date, notes }) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[rep]] = await conn.query('SELECT * FROM repayments WHERE id = ? FOR UPDATE', [id]);
+    if (!rep) { await conn.rollback(); return null; }
+    const [[loan]] = await conn.query('SELECT total_payable FROM loans WHERE id = ? FOR UPDATE', [rep.loan_id]);
+
+    const newAmount = amount != null && amount !== '' ? parseFloat(parseFloat(amount).toFixed(2)) : parseFloat(rep.amount);
+    if (!(newAmount > 0)) throw Object.assign(new Error('Amount must be greater than zero'), { status: 400 });
+    const [[others]] = await conn.query(
+      'SELECT COALESCE(SUM(amount),0) AS s FROM repayments WHERE loan_id = ? AND id <> ?', [rep.loan_id, id]);
+    if (parseFloat(others.s) + newAmount > parseFloat(loan.total_payable) + 0.005) {
+      throw Object.assign(new Error('Total repayments cannot exceed the total payable of the loan'), { status: 400 });
+    }
+
+    const pDate  = payment_date || isoDate(rep.payment_date);
+    const paidAt = payment_date && payment_date !== isoDate(rep.payment_date) ? null : rep.paid_at;
+    const sent   = rep.payment_mode === 'mobile_money'
+      ? parseFloat((newAmount + parseFloat(rep.agent_fee || 0)).toFixed(2)) : rep.amount_sent;
+    await conn.query(
+      'UPDATE repayments SET amount=?, amount_sent=?, payment_date=?, paid_at=?, notes=? WHERE id=?',
+      [newAmount, sent, pDate, paidAt, notes !== undefined ? (notes || null) : rep.notes, id]
+    );
+    const result = await recalcLoan(conn, rep.loan_id);
+    await conn.commit();
+    return { ...(await findById(id)), ...result };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+/** Admin removal of an erroneous repayment. */
+async function remove(id) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[rep]] = await conn.query('SELECT * FROM repayments WHERE id = ? FOR UPDATE', [id]);
+    if (!rep) { await conn.rollback(); return null; }
+    await conn.query('DELETE FROM repayments WHERE id = ?', [id]);
+    const result = await recalcLoan(conn, rep.loan_id);
+    await conn.commit();
+    return result;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+module.exports = { PAYMENT_MODES, MOBILE_PROVIDERS, findAll, findByLoan, findById, create, update, remove };

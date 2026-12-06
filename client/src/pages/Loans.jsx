@@ -6,6 +6,7 @@ import {
 } from 'react-icons/fi';
 import api from '../api';
 import { useToast } from '../context/ToastContext';
+import { useAuth } from '../context/AuthContext';
 import { fmt0, fmtDay } from '../utils/format';
 import {
   PageHeader, Tabs, Segmented, SearchField, ProgressBar, DueChip, Avatar, Empty, TableSkeleton,
@@ -31,7 +32,7 @@ function toneFor(status) {
 }
 
 /* ── Card view item ────────────────────────────────────────────────── */
-function LoanCard({ loan, onOpen, onEdit, onPrint }) {
+function LoanCard({ loan, onOpen, onEdit, onPrint, canEdit = true }) {
   const pct = repaidPct(loan);
   return (
     <article className={`mf-loan-card${loan.status === 'overdue' ? ' mf-loan-card--overdue' : ''}`}>
@@ -62,7 +63,7 @@ function LoanCard({ loan, onOpen, onEdit, onPrint }) {
         <DueChip date={loan.due_date} status={loan.status} />
         <div className="mf-actions">
           <button type="button" className="mf-icon-btn" onClick={onOpen} title="Open loan" aria-label="Open loan"><FiArrowUpRight size={16} /></button>
-          <button type="button" className="mf-icon-btn" onClick={onEdit} title="Edit loan" aria-label="Edit loan"><FiEdit2 size={16} /></button>
+          {canEdit && <button type="button" className="mf-icon-btn" onClick={onEdit} title="Edit loan" aria-label="Edit loan"><FiEdit2 size={16} /></button>}
           <button type="button" className="mf-icon-btn" onClick={onPrint} title="Print Receipt" aria-label="Print Receipt"><FiPrinter size={16} /></button>
         </div>
       </div>
@@ -75,6 +76,9 @@ function LoanCard({ loan, onOpen, onEdit, onPrint }) {
    ════════════════════════════════════════════════════════════════════ */
 export default function Loans() {
   const navigate = useNavigate();
+  const { isAdmin } = useAuth();
+  // Full Settled loans stay locked for staff; the super admin (role 'admin') may correct them.
+  const canEditLoan = l => l.status !== 'paid' || isAdmin;
   const { showToast } = useToast();
   const [params, setParams] = useSearchParams();
   // Portfolio-wide money totals are super-admin only (per-loan amounts stay visible)
@@ -251,7 +255,7 @@ export default function Loans() {
           ) : view === 'cards' ? (
             <div className="mf-card-grid">
               {filtered.map(l => (
-                <LoanCard key={l.id} loan={l} onOpen={() => openLoan(l)} onEdit={() => setEditing(l)} onPrint={() => printReceipt(l)} />
+                <LoanCard key={l.id} loan={l} onOpen={() => openLoan(l)} onEdit={() => setEditing(l)} canEdit={canEditLoan(l)} onPrint={() => printReceipt(l)} />
               ))}
             </div>
           ) : (
@@ -310,9 +314,11 @@ export default function Loans() {
                               <button type="button" className="mf-icon-btn" onClick={() => openLoan(l)} title="Open loan" aria-label="Open loan">
                                 <FiArrowUpRight size={16} />
                               </button>
-                              <button type="button" className="mf-icon-btn" onClick={() => setEditing(l)} title="Edit loan" aria-label="Edit loan">
-                                <FiEdit2 size={16} />
-                              </button>
+                              {canEditLoan(l) && (
+                                <button type="button" className="mf-icon-btn" onClick={() => setEditing(l)} title="Edit loan" aria-label="Edit loan">
+                                  <FiEdit2 size={16} />
+                                </button>
+                              )}
                               <button type="button" className="mf-icon-btn" onClick={() => printReceipt(l)}
                                 title="Print Receipt" aria-label="Print Receipt">
                                 <FiPrinter size={16} />

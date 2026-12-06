@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { FiAlertCircle } from 'react-icons/fi';
 import api from '../../api';
+import { useAuth } from '../../context/AuthContext';
 import { Modal, Field, Bi } from '../ui';
 import LoanTermsFields from './LoanTermsFields';
 import GuarantorSection, { useGuarantorEditor } from './GuarantorEditor';
@@ -29,7 +30,8 @@ export default function EditLoanModal({ loan, onClose, onSaved }) {
 
   // Guarantor & collateral sub-section (loaded from GET /api/loans/:id)
   const guarantor       = useGuarantorEditor(loan.id);
-  const guarantorLocked = loan.status === 'paid';
+  const { isAdmin }     = useAuth();
+  const guarantorLocked = loan.status === 'paid' && !isAdmin;
 
   const quote      = loanQuote(form);
   const paid       = Number(loan.amount_paid) || 0;

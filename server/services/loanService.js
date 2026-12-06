@@ -274,7 +274,7 @@ async function writeLoanUpdate(db, id, {
 }) {
   const [rows] = await db.query(
     `SELECT loan_amount, interest_rate, amount_paid, duration_value, duration_unit,
-            start_date, repayment_frequency
+            start_date, repayment_frequency, status, loan_type, refund_status
      FROM loans WHERE id = ?`,
     [id]
   );
@@ -286,6 +286,15 @@ async function writeLoanUpdate(db, id, {
   const newTotal  = calcTotalPayable(newAmount, newRate);
   const amtPaid   = parseFloat(cur.amount_paid || 0);
   const newBalance = Math.max(0, newTotal - amtPaid);
+
+  /* A Full Settled loan re-derives its status from the recalculated balance:
+     still owing → back to active (an undecided group refund returns to pending). */
+  if (cur.status === 'paid') {
+    status = newBalance > 0 ? 'active' : 'paid';
+    if (status === 'active' && cur.loan_type === 'group' && ['eligible', 'forfeited'].includes(cur.refund_status)) {
+      await db.query("UPDATE loans SET refund_status = 'pending' WHERE id = ?", [id]);
+    }
+  }
 
   const newStart  = start_date || cur.start_date;
   const frequency = repayment_frequency !== undefined

@@ -54,4 +54,27 @@ const create = asyncHandler(async (req, res) => {
   res.status(201).json(result);
 });
 
-module.exports = { getAll, getByLoan, getOne, create };
+const DENIED = 'Access denied: Only Super Admin can modify a Full Settled loan or its repayments';
+
+const update = asyncHandler(async (req, res) => {
+  if (req.user?.role !== 'admin') return fail(res, DENIED, 403);
+  const { amount, payment_date, notes } = req.body;
+  if (amount != null && amount !== '') {
+    if (!(parseFloat(amount) > 0)) return fail(res, 'Amount must be greater than zero');
+    if (parseFloat(amount) > MAX_MONEY) return fail(res, 'Amount is too large');
+  }
+  if (payment_date && !/^\d{4}-\d{2}-\d{2}$/.test(payment_date)) return fail(res, 'Invalid payment date');
+  if (payment_date && payment_date > nowLocal(CLOCK_DRIFT_MS).slice(0, 10)) return fail(res, 'Payment date cannot be in the future');
+  const row = await svc.update(req.params.id, { amount, payment_date, notes });
+  if (!row) return fail(res, 'Repayment not found', 404);
+  res.json(row);
+});
+
+const remove = asyncHandler(async (req, res) => {
+  if (req.user?.role !== 'admin') return fail(res, DENIED, 403);
+  const result = await svc.remove(req.params.id);
+  if (!result) return fail(res, 'Repayment not found', 404);
+  res.json({ message: 'Repayment deleted', ...result });
+});
+
+module.exports = { getAll, getByLoan, getOne, create, update, remove };
